@@ -6779,6 +6779,12 @@ pub const Keybinds = struct {
                 );
             }
 
+            try self.set.put(
+                alloc,
+                .{ .key = .{ .unicode = 'x' }, .mods = .{ .ctrl = true, .shift = true } },
+                .quick_select,
+            );
+
             // On macOS we default to super but Linux ctrl+shift since
             // ctrl+c is to kill the process.
             const mods: inputpkg.Mods = if (builtin.target.os.tag.isDarwin())

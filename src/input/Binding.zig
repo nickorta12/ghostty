@@ -381,6 +381,10 @@ pub const Action = union(enum) {
     /// If there is a URL under the cursor, copy it to the default clipboard.
     copy_url_to_clipboard,
 
+    /// Freeze the viewport and label paths, Git hashes, URLs, UUIDs and IPv4
+    /// addresses. Type a label to copy, uppercase to also paste, or Esc to cancel.
+    quick_select,
+
     /// Copy the terminal title to the clipboard. If the terminal title is not
     /// set or is empty this has no effect.
     copy_title_to_clipboard,
@@ -1413,6 +1417,7 @@ pub const Action = union(enum) {
             .reset,
             .copy_to_clipboard,
             .copy_url_to_clipboard,
+            .quick_select,
             .copy_title_to_clipboard,
             .paste_from_clipboard,
             .paste_from_selection,

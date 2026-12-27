@@ -10,6 +10,7 @@
 //! runtime so the runtime can determine when and how those are delivered
 //! (i.e. with focus, without focus, and so on).
 const Surface = @This();
+const QuickSelect = @import("QuickSelect.zig");
 
 const apprt = @import("apprt.zig");
 pub const Mailbox = apprt.surface.Mailbox;
@@ -854,6 +855,7 @@ pub fn deinit(self: *Surface) void {
     self.renderer.deinit();
     self.renderer_thread.deinit();
     self.io_thread.deinit();
+    if (self.renderer_state.quick_select) |qs| qs.destroy(self.alloc);
     self.mouse.selection_gesture.deinit(&self.io.terminal);
     self.io.deinit();
 
@@ -2654,6 +2656,8 @@ pub fn sizeCallback(self: *Surface, size: apprt.SurfaceSize) !void {
 }
 
 fn resize(self: *Surface, size: rendererpkg.ScreenSize) !void {
+    self.endQuickSelect();
+
     // Save our screen size
     self.size.screen = size;
     self.balancePaddingIfNeeded();
@@ -2798,6 +2802,8 @@ pub fn keyEventIsBinding(
         .press, .repeat => {},
     }
 
+    if (self.renderer_state.quick_select != null) return .{};
+
     // Look up our entry
     const entry: input.Binding.Set.Entry = entry: {
         // If we're in a sequence, check the sequence set
@@ -2823,6 +2829,41 @@ pub fn keyEventIsBinding(
         .leader => .{},
         inline .leaf, .leaf_chained => |v| v.flags,
     };
+}
+
+fn startQuickSelect(self: *Surface) !bool {
+    if (self.renderer_state.quick_select != null) return true;
+    const qs = try self.alloc.create(QuickSelect);
+    qs.* = .{};
+    errdefer qs.destroy(self.alloc);
+    {
+        self.renderer_state.lockDemand(global.io());
+        defer self.renderer_state.unlockDemand(global.io());
+        // beginUpdate consumes dirty flags shared with the live renderer.
+        defer self.io.terminal.flags.dirty.clear = true;
+        try qs.frame.beginUpdate(self.alloc, &self.io.terminal);
+    }
+    try qs.prepare(self.alloc);
+    if (qs.matches.items.len == 0) {
+        qs.destroy(self.alloc);
+        return false;
+    }
+
+    self.renderer_state.lockDemand(global.io());
+    defer self.renderer_state.unlockDemand(global.io());
+    try self.queueRender();
+    self.renderer_state.quick_select = qs;
+    return true;
+}
+
+fn endQuickSelect(self: *Surface) void {
+    const qs = self.renderer_state.quick_select orelse return;
+    self.renderer_state.lockDemand(global.io());
+    self.renderer_state.quick_select = null;
+    self.io.terminal.flags.dirty.clear = true;
+    self.renderer_state.unlockDemand(global.io());
+    qs.destroy(self.alloc);
+    self.queueRender() catch {};
 }
 
 /// Called for any key events. This handles keybindings, encoding and
@@ -2868,6 +2909,26 @@ pub fn keyCallback(
             log.warn("error adding key event to inspector err={}", .{err});
         }
     };
+
+    if (self.renderer_state.quick_select) |qs| {
+        if (event.action == .press) self.keyboard.last_trigger = event.bindingHash();
+        self.renderer_state.lockDemand(global.io());
+        const result = qs.key(event);
+        self.renderer_state.unlockDemand(global.io());
+        switch (result) {
+            .pending => if (event.action == .press) try self.queueRender(),
+            .cancel => self.endQuickSelect(),
+            .selected => |selection| {
+                defer self.endQuickSelect();
+                try self.rt_surface.setClipboard(.standard, &.{.{
+                    .mime = "text/plain",
+                    .data = selection.text,
+                }}, false);
+                if (selection.paste) try self.completeClipboardPaste(selection.text, false);
+            },
+        }
+        return .consumed;
+    }
 
     // Handle keybindings first. We need to handle this on all events
     // (press, repeat, release) because a press may perform a binding but
@@ -3512,6 +3573,7 @@ pub fn focusCallback(self: *Surface, focused: bool) !void {
     // If our focus state is unchanged we do nothing else.
     if (self.focused == focused) return;
     self.focused = focused;
+    if (!focused) self.endQuickSelect();
 
     // Notify our render thread of the new state
     _ = self.renderer_thread.mailbox.push(global.io(), .{
@@ -3681,6 +3743,7 @@ pub fn scrollCallback(
     yoff: f64,
     scroll_mods: input.ScrollMods,
 ) !void {
+    self.endQuickSelect();
     // log.info("SCROLL: xoff={} yoff={} mods={}", .{ xoff, yoff, scroll_mods });
 
     // Crash metadata in case we crash in here
@@ -3986,6 +4049,7 @@ pub fn mouseButtonCallback(
     crash.sentry.thread_state = self.crashThreadState();
     defer crash.sentry.thread_state = null;
 
+    if (action == .press) self.endQuickSelect();
     // log.debug("mouse action={} button={} mods={}", .{ action, button, mods });
 
     // If we have an inspector, we always queue a render
@@ -5244,6 +5308,8 @@ pub fn performBindingAction(self: *Surface, action: input.Binding.Action) !bool 
 
             return false;
         },
+
+        .quick_select => return try self.startQuickSelect(),
 
         .copy_url_to_clipboard => {
             // If the mouse isn't over a link, nothing we can do.

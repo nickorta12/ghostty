@@ -1420,6 +1420,19 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                 state.lockDemand(global.io());
                 defer state.unlockDemand(global.io());
 
+                // Draw only the private snapshot. Live output keeps accumulating
+                // dirty rows for the first normal frame after Quick Select.
+                if (state.quick_select) |qs| {
+                    if (!qs.dirty) return;
+                    self.draw_mutex.lockUncancelable(global.io());
+                    defer self.draw_mutex.unlock(global.io());
+                    std.mem.swap(terminal.RenderState, &self.terminal_state, &qs.frame);
+                    defer std.mem.swap(terminal.RenderState, &self.terminal_state, &qs.frame);
+                    try self.rebuildCells(null, null, &.empty);
+                    qs.dirty = false;
+                    return;
+                }
+
                 // If we're in a synchronized output state, we pause all rendering.
                 if (state.terminal.modes.get(.synchronized_output)) {
                     log.debug("synchronized output started, skipping render", .{});

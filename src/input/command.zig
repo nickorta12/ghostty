@@ -168,6 +168,12 @@ fn actionCommands(action: Action.Key) []const Command {
             .description = i18n.N_("Copy the selected text as HTML to the clipboard."),
         } },
 
+        .quick_select => comptime &.{.{
+            .action = .quick_select,
+            .title = i18n.N_("Quick Select"),
+            .description = i18n.N_("Copy visible paths, hashes, URLs and addresses by typing a label."),
+        }},
+
         .copy_url_to_clipboard => comptime &.{.{
             .action = .copy_url_to_clipboard,
             .title = i18n.N_("Copy URL to Clipboard"),
